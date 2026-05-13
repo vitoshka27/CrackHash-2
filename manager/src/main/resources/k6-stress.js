@@ -1,42 +1,42 @@
 import http from 'k6/http';
-import { check, sleep } from 'k6';
+import { check } from 'k6';
+
+const targetUrl = __ENV.TARGET_URL || 'http://localhost:8086';
+const vus = Number(__ENV.K6_VUS || 2000);
+const duration = __ENV.K6_DURATION || '1m';
+const hash = __ENV.K6_HASH || '098f6bcd4621d373cade4e832627b4f6';
+const maxLength = Number(__ENV.K6_MAX_LENGTH || 4);
 
 export const options = {
-    stages: [
-        { duration: '20s', target: 200 },   // Phase 1: Full Tomcat Utilization
-        { duration: '40s', target: 1000 },  // Phase 2: Backlog Saturation (Queuing)
-        { duration: '1m', target: 10000 },  // Phase 3: Extreme Stress (Connection Refusals)
-        { duration: '20s', target: 0 },     // Phase 4: Recovery
-    ],
-    // Increase timeout to 10s to see "Long Response" vs "Refused"
-    setupTimeout: '20s',
+  scenarios: {
+    crackhash_manager_load: {
+      executor: 'constant-vus',
+      vus,
+      duration,
+      gracefulStop: '10s',
+    },
+  },
+  thresholds: {
+    http_req_failed: ['rate<0.01'],
+  },
 };
 
 export default function () {
-    const url = 'http://localhost:8085/api/hash/crack';
-    const payload = JSON.stringify({
-        hash: '81dc9bdb52d04dc20036dbd8313ed055', // "1234"
-        maxLength: 4
-    });
+  const payload = JSON.stringify({ hash, maxLength });
+  const res = http.post(`${targetUrl}/api/hash/crack`, payload, {
+    headers: { 'Content-Type': 'application/json' },
+    timeout: '15s',
+  });
+  
+  let hasId = false;
+  try {
+    const body = res.json();
+    hasId = res.status === 200 && body && body.requestId;
+  } catch (e) { hasId = false; }
 
-    const params = {
-        headers: { 'Content-Type': 'application/json' },
-        timeout: '10s', // Monitor for 5-10s delays as requested
-    };
+  console.log(`METRIC: LATENCY=${res.timings.duration} STATUS=${res.status} HAS_ID=${hasId ? 1 : 0} ERR=${res.error || 'none'}`);
 
-    const res = http.post(url, payload, params);
-    
-    // Explicit metric logging for real-time parsing
-    console.log(`METRIC: LATENCY=${res.timings.duration} STATUS=${res.status} ERR=${res.error || 'none'}`);
-
-    // Detailed checks for degradation analysis
-    check(res, {
-        'status is 200': (r) => r.status === 200,
-        'connection refused': (r) => r.status === 0 || r.error_code === 1000, 
-        'request id returned': (r) => r.json() && r.json().requestId !== undefined,
-        'fast response (<1s)': (r) => r.timings.duration < 1000,
-    });
-
-    // Minimal sleep to maintain high RPS
-    sleep(0.01); 
+  check(res, {
+    'has requestId': (r) => hasId,
+  });
 }

@@ -1,246 +1,354 @@
-﻿# CrackHash
+﻿# CrackHash v2
 
-`CrackHash` — учебный распределенный сервис для brute-force поиска строки по MD5-хэшу. Проект построен как multi-module Gradle приложение с двумя Spring Boot сервисами: менеджером и воркерами.
+Распределенная система для подбора строк по MD5-хэшу с использованием **RabbitMQ**, **MongoDB** и **мониторингом**.
 
-В этом репозитории должен находиться только сам проект `CrackHash`, без внешних архивов, вспомогательных скриптов и локального мусора сборки.
+## 📋 Описание
 
-## Что делает проект
+CrackHash v2 — это улучшенная версия распределенной системы brute-force подбора строк по MD5-хэшу. В отличие от первой версии, используется асинхронная коммуникация через RabbitMQ и персистентное хранилище MongoDB с поддержкой репликации.
 
-Система принимает MD5-хэш и максимальную длину искомой строки, разбивает задачу на части и распределяет перебор между несколькими worker-узлами.
+### Ключевые улучшения v2
 
-Общий сценарий работы:
+| Функция | v1 | v2 |
+|---------|----|----|
+| Коммуникация | HTTP синхронная | RabbitMQ асинхронная |
+| Хранение состояния | В памяти | MongoDB |
+| Отказоустойчивость | ❌ | ✅ MongoDB репликация |
+| Мониторинг | ❌ | ✅ Prometheus + Grafana |
+| Персистентность очередей | ❌ | ✅ |
 
-1. Клиент отправляет хэш и `maxLength` в `manager`.
-2. `manager` создает уникальный `requestId`.
-3. `manager` делит пространство перебора на части по количеству доступных воркеров.
-4. Каждому `worker` отправляется своя часть задачи.
-5. `worker` перебирает кандидаты из алфавита `a-z0-9`, вычисляет MD5 и сравнивает с целевым хэшем.
-6. Найденные результаты возвращаются обратно в `manager`.
-7. `manager` агрегирует ответы и отдает итоговый статус клиенту.
+## 🏗️ Архитектура
 
-## Архитектура
-
-Проект состоит из трех модулей:
-
-- `manager` — центральный сервис, который принимает запросы от пользователя, рассылает части задачи воркерам и собирает результаты;
-- `worker` — вычислительный сервис, который выполняет brute-force для своей части диапазона;
-- `crackhash-model` — общий модуль с JAXB-моделями, генерируемыми из XSD-схем.
-
-### Manager
-
-Основные обязанности менеджера:
-
-- внешний REST API для постановки задачи и проверки статуса;
-- хранение состояния запросов в памяти;
-- отправка задач воркерам по HTTP;
-- прием ответов от воркеров;
-- отмена одной задачи или всех задач сразу;
-- контроль таймаутов через фоновую задачу `@Scheduled`.
-
-Основные публичные endpoint'ы:
-
-- `POST /api/hash/crack`
-- `GET /api/hash/status?requestId=...`
-- `POST /api/hash/cancel?requestId=...`
-- `POST /api/hash/cancel-all`
-
-Внутренний callback от воркеров:
-
-- `PATCH /internal/api/manager/hash/crack/request`
-
-### Worker
-
-Основные обязанности воркера:
-
-- прием части задачи от менеджера;
-- генерация слов длиной от `1` до `maxLength`;
-- вычисление MD5 для каждого кандидата;
-- отправка результатов обратно в менеджер;
-- поддержка отмены конкретной задачи и глобальной отмены.
-
-Внутренние endpoint'ы:
-
-- `POST /internal/api/worker/hash/crack/task`
-- `POST /internal/api/worker/hash/crack/cancel?requestId=...`
-- `POST /internal/api/worker/hash/crack/cancel-all`
-
-### Shared Model
-
-Модуль `crackhash-model` содержит общие модели обмена между сервисами. JAXB-классы генерируются из XSD-схем во время сборки, чтобы `manager` и `worker` использовали один и тот же контракт данных.
-
-## Структура проекта
-
-```text
-CrackHash/
-├─ crackhash-model/   # XSD-схемы и общие модели
-├─ manager/           # Spring Boot приложение менеджера
-├─ worker/            # Spring Boot приложение воркера
-├─ gradle/            # файлы Gradle Wrapper
-├─ build.gradle       # корневая Gradle-конфигурация
-├─ settings.gradle    # описание модулей проекта
-└─ docker-compose.yml # запуск manager + workers в контейнерах
+```
+┌─────────────┐                ┌─────────────┐
+│   Client    │ ◄────────────► │   Manager   │
+└─────────────┘      REST      └──────┬──────┘
+                                      │
+                                      ▼
+                    ┌─────────────────────────────────┐
+                    │         RabbitMQ Broker         │
+                    │  ┌──────────┐  ┌──────────────┐ │
+                    │  │tasks_queue│  │responses_queue│ │
+                    │  └──────────┘  └──────────────┘ │
+                    └────────────────┬────────────────┘
+                                     │
+                    ┌────────────────┼────────────────┐
+                    │                │                │
+                    ▼                ▼                ▼
+             ┌─────────────┐  ┌─────────────┐  ┌─────────────┐
+             │  Worker 1   │  │  Worker 2   │  │  Worker 3   │
+             └─────────────┘  └─────────────┘  └─────────────┘
+                                      │
+                                      ▼
+                    ┌─────────────────────────────────┐
+                    │      MongoDB Replica Set        │
+                    │   ┌─────┐  ┌─────┐  ┌─────┐    │
+                    │   │Primary│ │Sec 1│ │Sec 2│    │
+                    │   └─────┘  └─────┘  └─────┘    │
+                    └─────────────────────────────────┘
 ```
 
-## Технологии
+### Компоненты
 
-- Java 11
-- Spring Boot 2.7.x
-- Gradle
-- Docker / Docker Compose
-- JAXB
-- combinatoricslib3
-- k6
+| Компонент | Описание |
+|-----------|----------|
+| **Manager** | REST API, отправка задач в RabbitMQ, хранение состояния в MongoDB |
+| **Worker** | Получение задач из RabbitMQ, brute-force перебор |
+| **RabbitMQ** | Брокер сообщений с персистентными очередями |
+| **MongoDB** | Реплицируемое хранилище состояния задач |
+| **Prometheus** | Сбор метрик со всех компонентов |
+| **Grafana** | Визуализация метрик и дашборды |
 
-## Состояния запроса
-
-Менеджер хранит состояние задачи в памяти и использует следующие статусы:
-
-- `IN_PROGRESS` — задача еще выполняется;
-- `READY` — все части завершены, найден хотя бы один результат;
-- `NOT_FOUND` — все части завершены, совпадений нет;
-- `ERROR` — ошибка при рассылке, таймаут или некорректное состояние;
-- `CANCELLED` — задача отменена пользователем.
-
-## Конфигурация
-
-### Manager
-
-Файл: `manager/src/main/resources/application.yml`
-
-Основные параметры:
-
-- `server.port=8085`
-- `crackhash.worker-urls` — список URL воркеров через запятую
-- `crackhash.timeout` — таймаут задачи в миллисекундах
-- `crackhash.manager.dispatch-pool-size` — размер пула потоков для рассылки задач
-
-### Worker
-
-Файл: `worker/src/main/resources/application.yml`
-
-Основные параметры:
-
-- `server.port=8081`
-- `MANAGER_URL` — адрес менеджера для отправки результатов
-
-## Запуск через Docker Compose
-
-Это основной и рекомендуемый способ запуска всей системы.
+## 🚀 Быстрый старт
 
 ### Требования
 
-- Docker
-- Docker Compose
+- Docker и Docker Compose
+- 4GB+ свободной памяти
 
 ### Запуск
 
-```powershell
-cd CrackHash
+```bash
+cd CrackHash2
 docker-compose up --build
 ```
 
-После запуска поднимутся:
+### Сервисы
 
-- `manager` на `http://localhost:8085`
-- `worker-1`
-- `worker-2`
-- `worker-3`
+| Сервис | URL | Описание |
+|--------|-----|----------|
+| Manager | http://localhost:8086 | REST API |
+| Grafana | http://localhost:3000 | admin/admin |
+| Prometheus | http://localhost:9090 | Метрики |
+| RabbitMQ | http://localhost:15673 | guest/guest |
+| MongoDB | localhost:27017 | Реплика-сет rs0 |
 
 ### Остановка
 
-```powershell
+```bash
 docker-compose down
 ```
 
-## Запуск без Docker
+## 📡 API
 
-Можно запустить сервисы отдельно.
+### Создать задачу
+
+```bash
+curl -X POST http://localhost:8086/api/hash/crack \
+  -H "Content-Type: application/json" \
+  -d '{"hash":"e2fc714c4727ee9395f324cd2e7f331f","maxLength":4}'
+```
+
+Ответ:
+```json
+{"requestId": "abc123..."}
+```
+
+### Получить статус
+
+```bash
+curl "http://localhost:8086/api/hash/status?requestId=abc123..."
+```
+
+Статусы:
+- `IN_PROGRESS` — задача выполняется
+- `READY` — найдено совпадение (в поле `data` массив результатов)
+- `NOT_FOUND` — совпадений нет
+- `ERROR` — ошибка/таймаут
+- `CANCELLED` — отменено
+
+### Отменить задачу
+
+```bash
+curl -X POST "http://localhost:8086/api/hash/cancel?requestId=abc123..."
+```
+
+### Отменить все задачи
+
+```bash
+curl -X POST http://localhost:8086/api/hash/cancel-all
+```
+
+## 📊 Мониторинг
+
+### Grafana Dashboards
+
+Откройте http://localhost:3000 (admin/admin) для просмотра дашбордов:
+
+1. **Total Tasks** — общее количество принятых задач
+2. **Completed Tasks** — завершенные задачи
+3. **In Progress (MongoDB)** — активные задачи
+4. **Timeouts/Errors** — ошибки и таймауты
+5. **Cancelled Tasks** — отмененные задачи
+6. **Manager API Requests (per second)** — RPS менеджера
+7. **Live Worker Nodes** — активные воркеры
+8. **RabbitMQ Queues Depth** — глубина очередей
+9. **API Response Latency** — p95/p99 задержки
+10. **Mango Roles** — роли MongoDB реплика-сета
+11. **Memory Consumption** — использование памяти
+
+### Prometheus Metrics
+
+Основные метрики:
+- `crackhash_requests_accepted_total` — всего принято задач
+- `crackhash_requests_completed_total` — всего завершено
+- `crackhash_requests_active` — сейчас в работе
+- `http_server_requests_seconds_count` — HTTP запросы
+- `rabbitmq_queue_messages_ready` — сообщения в очередях
+- `mongodb_mongodb_replset_member_state` — состояние реплик
+
+## ⚙️ Конфигурация
+
+### Manager (application.yml)
+
+```yaml
+server:
+  port: 8086
+crackhash:
+  timeout: 600000
+  part-count: 3
+spring:
+  data:
+    mongodb:
+      uri: mongodb://mongo1:27017,mongo2:27017,mongo3:27017/crackhash?replicaSet=rs0
+  rabbitmq:
+    host: rabbitmq
+management:
+  endpoints:
+    web:
+      exposure:
+        include: prometheus,health,info
+```
+
+### Worker (application.yml)
+
+```yaml
+server:
+  port: 8081
+spring:
+  rabbitmq:
+    host: rabbitmq
+MANAGER_URL: http://manager:8086
+```
+
+## 🧪 Нагрузочное тестирование
+
+### Через API менеджера
+
+```bash
+# Запустить стресс-тест
+curl -X POST http://localhost:8086/api/hash/stress/start
+
+# Получить статистику
+curl http://localhost:8086/api/hash/stress/stats
+
+# Остановить тест
+curl -X POST http://localhost:8086/api/hash/stress/stop
+
+# Получить отчет
+curl http://localhost:8086/api/hash/stress/report
+```
+
+### k6 напрямую
+
+```bash
+docker exec crackhash2-manager-1 k6 run /app/k6-stress.js
+```
+
+Параметры:
+- `K6_VUS` — виртуальные пользователи (по умолчанию: 2000)
+- `K6_DURATION` — длительность (по умолчанию: 1m)
+- `K6_HASH` — хэш для подбора
+- `K6_MAX_LENGTH` — максимальная длина
+
+## 🛠️ Локальная разработка
 
 ### Сборка
 
-```powershell
+```bash
 ./gradlew build
 ```
 
-### Запуск manager
+### Запуск отдельных сервисов
 
-```powershell
+```bash
+# Manager
 ./gradlew :manager:bootRun
-```
 
-### Запуск worker
-
-```powershell
+# Worker
 ./gradlew :worker:bootRun
 ```
 
-Если запускать не через Docker, нужно вручную убедиться, что `manager` и `worker` видят друг друга по корректным URL.
+## 📁 Структура проекта
 
-## Примеры API
-
-### Поставить задачу на взлом
-
-```powershell
-curl -X POST http://localhost:8085/api/hash/crack ^
-  -H "Content-Type: application/json" ^
-  -d "{\"hash\":\"e2fc714c4727ee9395f324cd2e7f331f\",\"maxLength\":4}"
+```
+CrackHash2/
+├── crackhash-model/       # XSD схемы и общие модели
+├── manager/               # Менеджер (Spring Boot + Actuator)
+│   ├── src/main/java/
+│   │   ├── config/        # RabbitMQ, MongoDB конфигурация
+│   │   ├── controller/    # REST контроллеры
+│   │   ├── service/       # Бизнес-логика
+│   │   ├── repository/    # MongoDB репозитории
+│   │   └── model/         # DTO и entity
+│   ├── src/main/resources/
+│   │   ├── application.yml
+│   │   ├── static/        # Веб-интерфейс
+│   │   └── k6-stress.js   # k6 сценарий
+│   └── build.gradle
+├── worker/                # Воркер (Spring Boot)
+│   ├── src/main/java/
+│   │   ├── config/        # RabbitMQ конфигурация
+│   │   └── service/       # Brute-force логика
+│   ├── src/main/resources/
+│   │   └── application.yml
+│   └── build.gradle
+├── monitoring/
+│   ├── grafana/           # Дашборды и provisioning
+│   └── prometheus/        # Конфигурация Prometheus
+├── infrastructure/
+│   ├── rabbitmq/          # Плагины RabbitMQ
+│   └── mongo/             # Скрипты инициализации
+├── docker-compose.yml
+├── build.gradle
+└── settings.gradle
 ```
 
-Этот хэш соответствует строке `abcd`.
+## 🧰 Технологии
 
-В ответ приходит JSON с `requestId`.
+- **Java 11**
+- **Spring Boot 2.7.x**
+- **Spring Data MongoDB**
+- **Spring AMQP / RabbitMQ**
+- **Spring Boot Actuator**
+- **Micrometer Prometheus**
+- **Gradle**
+- **Docker Compose**
+- **MongoDB 6** (реплика-сет)
+- **RabbitMQ 3.13** (management plugin)
+- **Prometheus**
+- **Grafana 11**
+- **k6**
 
-### Узнать статус
+## 🔧 MongoDB Replica Set
 
-```powershell
-curl "http://localhost:8085/api/hash/status?requestId=<REQUEST_ID>"
+Проект автоматически настраивает MongoDB реплика-сет из 3 узлов:
+
+- **mongo1** — Primary (порт 27017)
+- **mongo2** — Secondary
+- **mongo3** — Secondary
+
+Инициализация выполняется автоматически при первом запуске через `MongoReplicaSetInitializer`.
+
+### Проверка состояния
+
+```bash
+docker exec crackhash2-mongo1-1 mongosh --eval "rs.status()"
 ```
 
-### Отменить одну задачу
+## 🐛 Отладка
 
-```powershell
-curl -X POST "http://localhost:8085/api/hash/cancel?requestId=<REQUEST_ID>"
+### Просмотр логов
+
+```bash
+# Manager
+docker logs crackhash2-manager-1 -f
+
+# Worker
+docker logs crackhash2-worker-1-1 -f
+
+# MongoDB
+docker logs crackhash2-mongo1-1 -f
+
+# RabbitMQ
+docker logs crackhash2-rabbitmq-1 -f
 ```
 
-### Отменить все активные задачи
+### Подключение к MongoDB
 
-```powershell
-curl -X POST http://localhost:8085/api/hash/cancel-all
+```bash
+docker exec -it crackhash2-mongo1-1 mongosh
 ```
 
-## Веб-интерфейс
+### RabbitMQ Management UI
 
-После запуска менеджера:
+Откройте http://localhost:15673 (guest/guest) для управления очередями.
 
-- `http://localhost:8085`
+## ⚠️ Ограничения
 
-В UI есть:
+- Веб-интерфейс требует ручной настройки пути к проекту
+- Стресс-тест создает высокую нагрузку на MongoDB
+- При остановке контейнеров активные задачи сохраняются в MongoDB
 
-- генератор MD5 для проверки строк;
-- форма отправки задачи;
-- история запросов с периодическим опросом статуса;
-- просмотрщик исходников проекта;
-- страница стресс-теста.
+## 📝 Changelog
 
-## Нагрузочное тестирование
+### v2.0
+- ✅ RabbitMQ для асинхронной коммуникации
+- ✅ MongoDB для персистентного хранения
+- ✅ MongoDB Replica Set для отказоустойчивости
+- ✅ Prometheus + Grafana мониторинг
+- ✅ Улучшенная обработка отмены задач
+- ✅ Вещание отмены через Fanout Exchange
 
-В контейнер менеджера встроен `k6`, а в проекте уже есть сценарий стресс-теста.
-
-Что умеет stress UI:
-
-- запускать подготовленный сценарий нагрузки;
-- показывать текущие значения concurrency, p95 latency, request rate, errors;
-- выводить итоговое заключение после завершения теста.
-
-## Особенности сборки
-
-- `crackhash-model` генерирует JAXB-классы из XSD при сборке;
-- `manager` и `worker` собираются как Spring Boot jar;
-- используется Gradle Wrapper, поэтому отдельная установка Gradle не обязательна.
-
-## Ограничения текущей реализации
-
-- состояние задач хранится только в памяти менеджера;
-- после перезапуска `manager` активные задачи теряются;
-- стратегия разбиения диапазона простая и учебная;
-- отмена задач кооперативная: воркер должен периодически проверять флаги отмены.
+### v1.0
+- Базовая версия с HTTP коммуникацией
+- Хранение состояния в памяти

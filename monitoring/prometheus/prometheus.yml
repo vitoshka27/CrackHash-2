@@ -1,0 +1,40 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # Метрики REST/API и бизнес-счетчики manager.
+  - job_name: manager
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - manager:8086
+
+  # Реплики worker'ов (static config для стабильности)
+  - job_name: workers
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - worker-1:8081
+        labels:
+          instance: 'worker 1'
+      - targets:
+          - worker-2:8081
+        labels:
+          instance: 'worker 2'
+      - targets:
+          - worker-3:8081
+        labels:
+          instance: 'worker 3'
+
+  # RabbitMQ exporter включается плагином rabbitmq_prometheus на порту 15692.
+  - job_name: rabbitmq
+    static_configs:
+      - targets:
+          - rabbitmq:15692
+
+  - job_name: rabbitmq-queues
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets:
+          - rabbitmq:15692

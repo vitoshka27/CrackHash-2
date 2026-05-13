@@ -1,8 +1,7 @@
 server:
-  port: 8085
+  port: ${SERVER_PORT:8086}
 
 crackhash:
-  worker-urls: http://worker-1:8081/internal/api/worker/hash/crack/task,http://worker-2:8081/internal/api/worker/hash/crack/task,http://worker-3:8081/internal/api/worker/hash/crack/task
   timeout: 600000
   manager:
     dispatch-pool-size: 600
@@ -10,3 +9,38 @@ crackhash:
 spring:
   application:
     name: manager
+  data:
+    mongodb:
+      uri: ${SPRING_DATA_MONGODB_URI:mongodb://localhost:27017/crackhash}
+  rabbitmq:
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    listener:
+      simple:
+        acknowledge-mode: manual
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: prometheus, health, info
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      slo:
+        http.server.requests: 50ms,100ms,200ms,500ms,1s,5s
+    enable:
+      http.server.requests: true
+    web:
+      server:
+        request:
+          autotagging:
+            enabled: true
+  server:
+    auto-tag-exception: true
+    auto-tag-method: true
+    auto-tag-outcome: true
+    auto-tag-status: true
+    auto-tag-uri: true

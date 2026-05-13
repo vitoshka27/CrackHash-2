@@ -1,10 +1,23 @@
 server:
   port: 8081
 
-crackhash:
-  manager:
-    url: http://manager:8085/internal/api/manager/hash/crack/request
-
 spring:
   application:
     name: worker
+  rabbitmq:
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    listener:
+      simple:
+        acknowledge-mode: manual
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: prometheus, health, info
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

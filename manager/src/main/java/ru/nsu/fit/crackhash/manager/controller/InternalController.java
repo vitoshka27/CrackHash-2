@@ -20,4 +20,11 @@ public class InternalController {
         managerService.processWorkerResponse(response);
         return ResponseEntity.ok().build();
     }
+
+    @GetMapping(value = "/request/{requestId}/status")
+    public ResponseEntity<String> getTaskStatus(@PathVariable String requestId) {
+        return managerService.getTaskStatus(requestId)
+            .map(ResponseEntity::ok)
+            .orElse(ResponseEntity.notFound().build());
+    }
 }

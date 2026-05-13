@@ -5,11 +5,11 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 @Data
-@AllArgsConstructor
 @NoArgsConstructor
+@AllArgsConstructor
 public class StressStatsDTO {
     private boolean running;
-    private int concurrency;
+    private int currentConcurrency;
     private int successCount;
     private int errorCount;
     private int refusedCount;

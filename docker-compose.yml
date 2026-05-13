@@ -1,46 +1,161 @@
 version: '3.8'
 
 services:
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    networks:
+      - crackhash2-net
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+      - "15692:15692"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./infrastructure/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongo1:
+    image: mongo:6
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    networks:
+      - crackhash2-net
+    volumes:
+      - mongo1-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongo2:
+    image: mongo:6
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    networks:
+      - crackhash2-net
+    volumes:
+      - mongo2-data:/data/db
+
+  mongo3:
+    image: mongo:6
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    networks:
+      - crackhash2-net
+    volumes:
+      - mongo3-data:/data/db
+
   manager:
     build:
       context: .
       dockerfile: manager/Dockerfile
-    ports:
-      - "8085:8085"
-    networks:
-      - crackhash-net
-    environment:
-      - CRACKHASH_WORKER_URLS=http://worker-1:8081/internal/api/worker/hash/crack/task,http://worker-2:8081/internal/api/worker/hash/crack/task,http://worker-3:8081/internal/api/worker/hash/crack/task
-      - CRACKHASH_TIMEOUT=600000
     volumes:
-      - .:/project:ro
-      - ./load_test_report.txt:/app/load_test_report.txt
+      - ./manager/src/main/resources/static:/app/static
+      - ./manager/src/main/resources/k6-stress.js:/app/k6-stress.js
+    ports:
+      - "8086:8086"
+    networks:
+      - crackhash2-net
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongo1:
+        condition: service_healthy
+    environment:
+      - SPRING_DATA_MONGODB_URI=mongodb://mongo1:27017,mongo2:27017,mongo3:27017/crackhash?replicaSet=rs0&w=majority
+      - SPRING_RABBITMQ_HOST=rabbitmq
+      - SERVER_PORT=8086
 
   worker-1:
     build:
       context: .
       dockerfile: worker/Dockerfile
     networks:
-      - crackhash-net
+      - crackhash2-net
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     environment:
-      - MANAGER_URL=http://manager:8085/internal/api/manager/hash/crack/request
+      - SPRING_RABBITMQ_HOST=rabbitmq
+      - MANAGER_URL=http://manager:8086
+    labels:
+      com.docker.compose.service: "worker"
 
   worker-2:
     build:
       context: .
       dockerfile: worker/Dockerfile
     networks:
-      - crackhash-net
+      - crackhash2-net
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     environment:
-      - MANAGER_URL=http://manager:8085/internal/api/manager/hash/crack/request
+      - SPRING_RABBITMQ_HOST=rabbitmq
+      - MANAGER_URL=http://manager:8086
+    labels:
+      com.docker.compose.service: "worker"
 
   worker-3:
     build:
       context: .
       dockerfile: worker/Dockerfile
     networks:
-      - crackhash-net
+      - crackhash2-net
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     environment:
-      - MANAGER_URL=http://manager:8085/internal/api/manager/hash/crack/request
+      - SPRING_RABBITMQ_HOST=rabbitmq
+      - MANAGER_URL=http://manager:8086
+    labels:
+      com.docker.compose.service: "worker"
+
+  # Prometheus собирает метрики actuator и RabbitMQ.
+  prometheus:
+    image: prom/prometheus:v2.53.4
+    user: root
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=6h"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - crackhash2-net
+    depends_on:
+      - manager
+      - rabbitmq
+
+  # Grafana автоматически подхватывает datasource и dashboards из ./monitoring/grafana.
+  grafana:
+    image: grafana/grafana:11.0.0
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - crackhash2-net
+    depends_on:
+      - prometheus
+
 networks:
-  crackhash-net:
+  crackhash2-net:
+
+volumes:
+  rabbitmq-data:
+  mongo1-data:
+  mongo2-data:
+  mongo3-data:
+  prometheus-data:
+  grafana-data:

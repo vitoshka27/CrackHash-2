@@ -9,8 +9,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class StressPhaseResult {
     private int concurrency;
-    private int successCount;
-    private int errorCount;
-    private long avgLatency;
-    private double errorRate;
+    private long p95Latency;
+    private double requestRate;
+    private int errors;
 }
