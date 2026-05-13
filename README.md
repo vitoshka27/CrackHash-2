@@ -118,7 +118,7 @@ curl -X POST "http://localhost:8086/api/hash/cancel?requestId=abc123..."
 curl -X POST http://localhost:8086/api/hash/cancel-all
 ```
 
-## 📊 Мониторинг
+## Мониторинг
 
 ### Grafana Dashboards
 
@@ -146,7 +146,7 @@ curl -X POST http://localhost:8086/api/hash/cancel-all
 - `rabbitmq_queue_messages_ready` — сообщения в очередях
 - `mongodb_mongodb_replset_member_state` — состояние реплик
 
-## ⚙️ Конфигурация
+## Конфигурация
 
 ### Manager (application.yml)
 
@@ -293,24 +293,6 @@ CrackHash2/
 
 ```bash
 docker exec crackhash2-mongo1-1 mongosh --eval "rs.status()"
-```
-
-## 🐛 Отладка
-
-### Просмотр логов
-
-```bash
-# Manager
-docker logs crackhash2-manager-1 -f
-
-# Worker
-docker logs crackhash2-worker-1-1 -f
-
-# MongoDB
-docker logs crackhash2-mongo1-1 -f
-
-# RabbitMQ
-docker logs crackhash2-rabbitmq-1 -f
 ```
 
 ### Подключение к MongoDB
